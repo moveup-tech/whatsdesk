@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/remote-schema.json",
+  "identifier": "whatsapp-remote",
+  "description": "WhatsApp Web só pode pedir notificação, informar não lidas e abrir links externos.",
+  "webviews": ["acc-*"],
+  "remote": {
+    "urls": ["https://web.whatsapp.com", "https://web.whatsapp.com/*"]
+  },
+  "permissions": ["allow-wa-notify", "allow-wa-unread", "allow-wa-open-external"]
+}

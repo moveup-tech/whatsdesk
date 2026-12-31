@@ -1,0 +1,87 @@
+name: release
+
+# Publicar uma versão: atualize a versão em package.json, src-tauri/Cargo.toml e
+# src-tauri/tauri.conf.json, registre a seção no CHANGELOG.md e envie a tag `vX.Y.Z`.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  create-release:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Conferir versão da tag
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          CONF_VERSION=$(jq -r .version src-tauri/tauri.conf.json)
+          if [ "$TAG_VERSION" != "$CONF_VERSION" ]; then
+            echo "A tag $GITHUB_REF_NAME não bate com tauri.conf.json ($CONF_VERSION)" >&2
+            exit 1
+          fi
+
+      - name: Extrair notas do CHANGELOG
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          awk -v v="$VERSION" '
+            /^## \[/ { if (found) exit; if (index($0, "## [" v "]") == 1) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "CHANGELOG.md não tem a seção [$VERSION]" >&2
+            exit 1
+          fi
+          {
+            echo
+            echo "### Downloads"
+            echo
+            echo "- **Windows:** \`WhatsDesk_${VERSION}_x64-setup.exe\` (instalador) ou \`.msi\`"
+            echo "- **Linux:** \`.AppImage\` (qualquer distribuição), \`.deb\` (Ubuntu/Debian) ou \`.rpm\` (Fedora/openSUSE)"
+          } >> notes.md
+
+      - name: Criar release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --title "WhatsDesk $GITHUB_REF_NAME" --notes-file notes.md --verify-tag
+
+  build:
+    needs: create-release
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Dependências do Linux
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+
+      - run: npm ci
+
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseDraft: false
