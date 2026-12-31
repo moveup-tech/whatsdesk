@@ -4,6 +4,21 @@ Todas as mudanças relevantes do WhatsDesk ficam registradas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/).
 
+## [0.2.0] - 2026-12-31
+
+### Adicionado
+
+- Ícone na bandeja do sistema com menu Mostrar, Ocultar e Sair (no Windows,
+  clique esquerdo mostra ou esconde a janela).
+- Fechar a janela esconde o app na bandeja: as contas continuam conectadas e
+  as notificações continuam chegando.
+- Instância única: abrir o app de novo traz a janela que já está aberta.
+
+### Corrigido
+
+- No Linux, o atalho criado pelo app fica escondido do menu quando já existe
+  outro (pacote `.deb`/`.rpm` ou AppImageLauncher), evitando "WhatsDesk (2)".
+
 ## [0.1.0] - 2026-12-31
 
 ### Adicionado
@@ -22,4 +37,5 @@ e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/).
 - Instaladores para Windows (`.exe` e `.msi`) e Linux (`.AppImage`, `.deb` e
   `.rpm`) gerados pelo GitHub Actions a cada tag `vX.Y.Z`.
 
+[0.2.0]: https://github.com/moveup-tech/whatsdesk/releases/tag/v0.2.0
 [0.1.0]: https://github.com/moveup-tech/whatsdesk/releases/tag/v0.1.0

@@ -14,8 +14,11 @@ use std::{
 
 use serde::Deserialize;
 use tauri::{
-    webview::WebviewBuilder, AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect,
-    State, Theme, Url, Webview, WebviewUrl,
+    menu::{MenuBuilder, MenuItemBuilder},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    webview::WebviewBuilder,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, State, Theme, Url, Webview,
+    WebviewUrl,
 };
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
@@ -68,6 +71,32 @@ mod linux_integration {
         fs::write(path, content).ok()
     }
 
+    /// Procura outro `.desktop` (além do nosso) que abra o WhatsDesk.
+    fn has_other_launcher(data_home: &std::path::Path) -> bool {
+        let own = format!("{APP_ID}.desktop");
+        let dirs = [
+            data_home.join("applications"),
+            PathBuf::from("/usr/share/applications"),
+            PathBuf::from("/usr/local/share/applications"),
+        ];
+        dirs.iter()
+            .filter_map(|dir| fs::read_dir(dir).ok())
+            .flat_map(|entries| entries.flatten())
+            .filter(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.ends_with(".desktop") && name != own.as_str()
+            })
+            .filter_map(|entry| fs::read_to_string(entry.path()).ok())
+            .any(|content| {
+                content.lines().any(|line| {
+                    line == format!("StartupWMClass={APP_ID}")
+                        || line == format!("Exec={APP_ID}")
+                        || line.starts_with(&format!("Exec={APP_ID} "))
+                })
+            })
+    }
+
     pub fn install() -> Option<PathBuf> {
         let data = data_home()?;
         let icon_path = data
@@ -79,8 +108,13 @@ mod linux_integration {
         let exec = std::env::var_os("APPIMAGE")
             .map(PathBuf::from)
             .or_else(|| std::env::current_exe().ok())?;
-        // Em dev o atalho fica fora do menu de aplicativos; só serve para o ícone.
-        let hidden = if cfg!(debug_assertions) { "NoDisplay=true\n" } else { "" };
+        // Fica fora do menu de aplicativos (só serve para o ícone) em dev e quando
+        // outro atalho já abre o app: pacote .deb/.rpm ou integração do AppImageLauncher.
+        let hidden = if cfg!(debug_assertions) || has_other_launcher(&data) {
+            "NoDisplay=true\n"
+        } else {
+            ""
+        };
         let desktop = format!(
             "[Desktop Entry]\nType=Application\nName=WhatsDesk\n\
              Comment=Várias contas do WhatsApp em abas ou lado a lado\n\
@@ -384,8 +418,75 @@ fn wa_open_external(app: AppHandle, webview: Webview, url: String) -> Result<(),
         .map_err(err)
 }
 
+/// Mostra, restaura e foca a janela principal (bandeja, segunda abertura do app).
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_window(MAIN_WINDOW) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn toggle_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_window(MAIN_WINDOW) {
+        if window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false) {
+            let _ = window.hide();
+        } else {
+            show_main_window(app);
+        }
+    }
+}
+
+/// Ícone na bandeja do sistema. No Windows o clique esquerdo mostra/esconde a
+/// janela e o direito abre o menu; no Linux só existe o menu (limitação do
+/// AppIndicator), por isso ele tem "Mostrar" e "Ocultar".
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show = MenuItemBuilder::with_id("show", "Mostrar WhatsDesk").build(app)?;
+    let hide = MenuItemBuilder::with_id("hide", "Ocultar").build(app)?;
+    let quit = MenuItemBuilder::with_id("quit", "Sair").build(app)?;
+    let menu = MenuBuilder::new(app)
+        .items(&[&show, &hide])
+        .separator()
+        .item(&quit)
+        .build()?;
+
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("WhatsDesk")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => show_main_window(app),
+            "hide" => {
+                if let Some(window) = app.get_window(MAIN_WINDOW) {
+                    let _ = window.hide();
+                }
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                toggle_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
 pub fn run() {
     tauri::Builder::default()
+        // Precisa ser o primeiro plugin: abrir o app de novo só traz a janela de volta.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState(Mutex::new(Settings {
@@ -421,7 +522,19 @@ pub fn run() {
                 LogicalPosition::new(0.0, 0.0),
                 size,
             )?;
+
+            build_tray(app)?;
             Ok(())
+        })
+        // Fechar a janela só esconde: o app continua na bandeja, conectado e
+        // recebendo notificações. Para sair de vez, use "Sair" no menu da bandeja.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == MAIN_WINDOW {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             open_account,

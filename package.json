@@ -1,7 +1,7 @@
 {
   "name": "whatsdesk",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Várias contas do WhatsApp Web em abas ou lado a lado (Linux e Windows)",
   "scripts": {
     "dev": "tauri dev",

@@ -24,6 +24,11 @@ redimensionáveis, com tema claro/escuro e notificações nativas.
   links externos para `wa_open_external` e aplica o tema (melhor esforço:
   `localStorage.theme` e a classe `dark` do `body`).
 - No Linux o user agent é de Chrome, porque o WhatsApp Web recusa o WebKitGTK.
+- Bandeja do sistema (`build_tray` em `lib.rs`, feature `tray-icon`): menu
+  Mostrar/Ocultar/Sair; clique esquerdo alterna a janela só no Windows (no
+  Linux o AppIndicator só abre o menu). Fechar a janela (`CloseRequested`)
+  apenas esconde; sair de vez é pelo menu. `tauri-plugin-single-instance` é o
+  primeiro plugin: uma segunda abertura só mostra a janela existente.
 - Ícone no Linux: no GNOME/Wayland a barra de tarefas ignora o ícone da janela
   e usa o `.desktop` com o mesmo app_id (`whatsdesk`). Ao iniciar, o módulo
   `linux_integration` grava `~/.local/share/icons/hicolor/256x256/apps/whatsdesk.png`
