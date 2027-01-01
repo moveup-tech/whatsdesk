@@ -54,6 +54,8 @@ redimensionáveis, com tema claro/escuro e notificações nativas.
 - `npm run dev` — roda em desenvolvimento.
 - `npm run build` — gera os pacotes da plataforma atual (Linux: deb, rpm,
   AppImage; Windows: NSIS e MSI).
+- `npm run build:appimage` — só o AppImage, com os plugins "bad" do GStreamer
+  (necessários para o H.264 dos vídeos).
 - `cd src-tauri && cargo check` / `cargo clippy` — validação do Rust.
 
 O build para Windows deve ser feito no próprio Windows ou pelo GitHub Actions
@@ -75,11 +77,28 @@ Repositório: `moveup-tech/whatsdesk` (público). Branches `main` e `staging`.
 ```
 sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
   libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+sudo apt install patchelf gstreamer1.0-libav gstreamer1.0-plugins-bad
 rustup default stable
 ```
 
+`patchelf` é exigido para empacotar o GStreamer no AppImage; `gstreamer1.0-libav`
+(decodificador H.264) e `plugins-bad` (`h264parse`) entram no AppImage e
+precisam estar instalados na máquina que gera o build.
+
 No Windows: Rust (MSVC), Microsoft C++ Build Tools e WebView2 (já vem no
 Windows 10/11).
+
+## Mídia no Linux (WebKitGTK + GStreamer)
+
+- `prefer_software_video_decoding` (em `lib.rs`) zera a prioridade dos
+  decodificadores VA-API via `GST_PLUGIN_FEATURE_RANK`: dentro do AppImage o
+  decodificador de hardware não mostra o quadro ("Cannot map External OES
+  textures"). O de software é o `avdec_h264`.
+- O WebKitGTK corrompe vídeos H.264 maiores servidos por URL `blob:` ("NALU
+  overflow", "leftover AVC data"), que é como o WhatsApp entrega os vídeos dos
+  status. `whatsapp.js` converte esses blobs em `data:` antes de passar ao
+  `<video>` (só no Linux); a página continua lendo o endereço `blob:`.
+- Diagnóstico: rode o AppImage com `GST_DEBUG=2` e procure por `WARN`/`ERROR`.
 
 ## Limitações conhecidas
 

@@ -134,6 +134,10 @@ mod linux_integration {
 
 struct AppState(Mutex<Settings>);
 
+/// Último layout pedido pela interface. O lock também serializa a criação das
+/// webviews com o posicionamento delas.
+struct LayoutState(Mutex<Vec<PaneRect>>);
+
 #[derive(Deserialize)]
 struct PaneRect {
     id: String,
@@ -219,6 +223,7 @@ fn account_webviews(app: &AppHandle) -> Vec<(String, Webview)> {
 async fn open_account(
     app: AppHandle,
     state: State<'_, AppState>,
+    layout_state: State<'_, LayoutState>,
     id: String,
     name: String,
 ) -> Result<(), String> {
@@ -256,7 +261,9 @@ async fn open_account(
         builder = builder.user_agent(LINUX_USER_AGENT);
     }
 
-    // Nasce escondida; a interface chama `set_layout` em seguida.
+    // Serializa com `set_layout`: sem isso, um layout aplicado durante a criação
+    // era desfeito pelo `hide()` logo abaixo e a conta ficava invisível.
+    let layout = layout_state.0.lock().map_err(err)?;
     let webview = window
         .add_child(
             builder,
@@ -264,8 +271,52 @@ async fn open_account(
             LogicalSize::new(400.0, 400.0),
         )
         .map_err(err)?;
-    webview.hide().map_err(err)?;
+    #[cfg(target_os = "linux")]
+    watch_web_process(&webview, id.clone());
+
+    // Já nasce onde a interface pediu por último (ou escondida, se não aparece).
+    match layout.iter().find(|pane| pane.id == id) {
+        Some(pane) => place(&webview, pane)?,
+        None => webview.hide().map_err(err)?,
+    }
     Ok(())
+}
+
+fn place(webview: &Webview, pane: &PaneRect) -> Result<(), String> {
+    webview
+        .set_bounds(Rect {
+            position: LogicalPosition::new(pane.x.max(0.0), pane.y.max(0.0)).into(),
+            size: LogicalSize::new(pane.width.max(1.0), pane.height.max(1.0)).into(),
+        })
+        .map_err(err)?;
+    webview.show().map_err(err)
+}
+
+/// Se o processo do WebKit de uma conta morre (falta de memória, falha do
+/// WebKit), a webview fica vazia e a conta some da tela. Recarrega sozinho,
+/// no máximo uma vez a cada 10 s para não entrar em laço.
+#[cfg(target_os = "linux")]
+fn watch_web_process(webview: &Webview, id: String) {
+    let _ = webview.with_webview(move |platform| {
+        use webkit2gtk::WebViewExt;
+        let last_reload = std::cell::Cell::new(None::<std::time::Instant>);
+        platform
+            .inner()
+            .connect_web_process_terminated(move |view, reason| {
+                let now = std::time::Instant::now();
+                let recent = last_reload
+                    .get()
+                    .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_secs(10));
+                eprintln!(
+                    "[whatsdesk] processo do WebKit da conta {id} encerrou ({reason:?}){}",
+                    if recent { "; use Recarregar" } else { "; recarregando" }
+                );
+                if !recent {
+                    last_reload.set(Some(now));
+                    view.reload();
+                }
+            });
+    });
 }
 
 #[tauri::command]
@@ -293,16 +344,23 @@ async fn remove_account(
 async fn reload_account(app: AppHandle, id: String) -> Result<(), String> {
     validate_id(&id)?;
     if let Some(webview) = app.get_webview(&account_label(&id)) {
-        webview.eval("location.reload()").map_err(err)?;
+        // Recarga nativa: funciona mesmo se o processo da página morreu
+        // (um `eval` não teria onde rodar).
+        webview.reload().map_err(err)?;
     }
     Ok(())
 }
 
 #[tauri::command]
-async fn set_layout(app: AppHandle, panes: Vec<PaneRect>) -> Result<(), String> {
+async fn set_layout(
+    app: AppHandle,
+    layout_state: State<'_, LayoutState>,
+    panes: Vec<PaneRect>,
+) -> Result<(), String> {
     for pane in &panes {
         validate_id(&pane.id)?;
     }
+    let mut layout = layout_state.0.lock().map_err(err)?;
     let visible: HashSet<String> = panes.iter().map(|p| account_label(&p.id)).collect();
 
     for (label, webview) in account_webviews(&app) {
@@ -311,17 +369,12 @@ async fn set_layout(app: AppHandle, panes: Vec<PaneRect>) -> Result<(), String> 
         }
     }
 
-    for pane in panes {
+    for pane in &panes {
         if let Some(webview) = app.get_webview(&account_label(&pane.id)) {
-            webview
-                .set_bounds(Rect {
-                    position: LogicalPosition::new(pane.x.max(0.0), pane.y.max(0.0)).into(),
-                    size: LogicalSize::new(pane.width.max(1.0), pane.height.max(1.0)).into(),
-                })
-                .map_err(err)?;
-            webview.show().map_err(err)?;
+            place(&webview, pane)?;
         }
     }
+    *layout = panes;
     Ok(())
 }
 
@@ -481,7 +534,29 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// No Linux o WebKit escolhe sozinho o decodificador de vídeo do GStreamer e
+/// prefere o de hardware (VA-API). Dentro do AppImage as bibliotecas de GL/VA
+/// empacotadas não combinam com o driver do sistema: o quadro é decodificado
+/// mas não chega à tela ("Cannot map External OES textures") e os vídeos dos
+/// status não tocam. Tirar a prioridade dos decodificadores VA faz o GStreamer
+/// usar o de software (avdec_h264, do gst-libav). Precisa rodar antes de o
+/// WebKit criar os processos das páginas, que herdam o ambiente. Quem definir
+/// GST_PLUGIN_FEATURE_RANK por conta própria mantém a própria escolha.
+#[cfg(target_os = "linux")]
+fn prefer_software_video_decoding() {
+    const RANKS: &str = "vah264dec:NONE,vah265dec:NONE,vavp8dec:NONE,vavp9dec:NONE,\
+        vaav1dec:NONE,vampeg2dec:NONE,vajpegdec:NONE,vaapidecodebin:NONE,\
+        vaapih264dec:NONE,vaapih265dec:NONE,vaapivp8dec:NONE,vaapivp9dec:NONE,\
+        vaapiav1dec:NONE";
+    if std::env::var_os("GST_PLUGIN_FEATURE_RANK").is_none() {
+        std::env::set_var("GST_PLUGIN_FEATURE_RANK", RANKS);
+    }
+}
+
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    prefer_software_video_decoding();
+
     tauri::Builder::default()
         // Precisa ser o primeiro plugin: abrir o app de novo só traz a janela de volta.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -489,6 +564,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .manage(LayoutState(Mutex::new(Vec::new())))
         .manage(AppState(Mutex::new(Settings {
             names: HashMap::new(),
             theme: "system".into(),

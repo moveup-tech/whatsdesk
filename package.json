@@ -1,11 +1,12 @@
 {
   "name": "whatsdesk",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Várias contas do WhatsApp Web em abas ou lado a lado (Linux e Windows)",
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",
+    "build:appimage": "GSTREAMER_INCLUDE_BAD_PLUGINS=1 tauri build --bundles appimage",
     "icon": "tauri icon app-icon.svg"
   },
   "devDependencies": {

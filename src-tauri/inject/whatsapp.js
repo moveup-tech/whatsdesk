@@ -12,6 +12,98 @@
     }
   };
 
+  // --- Vídeos em blob: no Linux ---
+  // O WebKitGTK corrompe vídeos H.264 maiores servidos por URL blob: (o
+  // GStreamer recebe os dados fora de ordem: "NALU overflow"), e é assim que o
+  // WhatsApp entrega os vídeos dos status. O mesmo vídeo como data: toca
+  // normalmente. Aqui o blob de vídeo vira data: antes de chegar ao player; a
+  // página continua lendo o endereço blob: que definiu.
+  if (/linux/i.test(navigator.platform || '')) {
+    const MAX_TRACKED = 40;
+    const videoBlobs = new Map(); // url blob: -> Blob
+    const createObjectURL = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (obj) => {
+      const url = createObjectURL(obj);
+      if (obj instanceof Blob && (obj.type === '' || /^video\//i.test(obj.type))) {
+        videoBlobs.set(url, obj);
+        if (videoBlobs.size > MAX_TRACKED) videoBlobs.delete(videoBlobs.keys().next().value);
+      }
+      return url;
+    };
+
+    const dataUrls = new WeakMap(); // Blob -> Promise<string>
+    const toDataUrl = (blob) => {
+      let pending = dataUrls.get(blob);
+      if (!pending) {
+        pending = new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(blob.type ? blob : new Blob([blob], { type: 'video/mp4' }));
+        });
+        dataUrls.set(blob, pending);
+      }
+      return pending;
+    };
+
+    const requested = new WeakMap(); // <video> -> url blob: pedida pela página
+    const converting = new WeakMap(); // <video> -> Promise da conversão
+
+    // Devolve true quando assumiu a troca do src.
+    const redirect = (el, value, apply) => {
+      const url = String(value);
+      const blob = el instanceof HTMLVideoElement ? videoBlobs.get(url) : undefined;
+      if (!blob) {
+        requested.delete(el);
+        converting.delete(el);
+        return false;
+      }
+      requested.set(el, url);
+      const job = toDataUrl(blob)
+        .then((data) => {
+          if (requested.get(el) === url) apply(data);
+        })
+        .catch(() => {
+          if (requested.get(el) === url) apply(url);
+        });
+      converting.set(el, job);
+      return true;
+    };
+
+    const srcDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+    Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+      configurable: true,
+      enumerable: srcDesc.enumerable,
+      get() {
+        return requested.get(this) ?? srcDesc.get.call(this);
+      },
+      set(value) {
+        if (!redirect(this, value, (v) => srcDesc.set.call(this, v))) srcDesc.set.call(this, value);
+      },
+    });
+
+    const setAttribute = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function (name, value) {
+      if (
+        this instanceof HTMLVideoElement &&
+        String(name).toLowerCase() === 'src' &&
+        redirect(this, value, (v) => setAttribute.call(this, 'src', v))
+      ) {
+        return;
+      }
+      return setAttribute.call(this, name, value);
+    };
+
+    // Um play() chamado enquanto a conversão roda espera por ela; sem isso a
+    // troca do src cancelaria o play() da página.
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      const job = converting.get(this);
+      if (!job) return play.call(this);
+      return job.then(() => play.call(this));
+    };
+  }
+
   // --- Notificações: substitui a API Notification por uma notificação nativa ---
   class WhatsDeskNotification extends EventTarget {
     constructor(title, options = {}) {

@@ -4,6 +4,19 @@ Todas as mudanças relevantes do WhatsDesk ficam registradas aqui.
 O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/)
 e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/).
 
+## [0.2.1] - 2027-01-01
+
+### Corrigido
+
+- Tela de uma conta em branco ("Carregando o WhatsApp…") ao abrir o app ou no
+  modo lado a lado: a conta agora aparece já na posição certa.
+- Se o processo do navegador de uma conta parar, a conta é recarregada sozinha;
+  o botão "Recarregar" também passa a funcionar nesse caso.
+- Linux: vídeos dos status que ficavam pixelados, travavam ou não tocavam.
+- Linux: áudio e vídeo no AppImage, que agora traz os componentes do GStreamer
+  (incluindo o decodificador H.264); o pacote `.deb` passa a depender de
+  `gstreamer1.0-libav` e `gstreamer1.0-plugins-bad`.
+
 ## [0.2.0] - 2026-12-31
 
 ### Adicionado
@@ -37,5 +50,6 @@ e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/).
 - Instaladores para Windows (`.exe` e `.msi`) e Linux (`.AppImage`, `.deb` e
   `.rpm`) gerados pelo GitHub Actions a cada tag `vX.Y.Z`.
 
+[0.2.1]: https://github.com/moveup-tech/whatsdesk/releases/tag/v0.2.1
 [0.2.0]: https://github.com/moveup-tech/whatsdesk/releases/tag/v0.2.0
 [0.1.0]: https://github.com/moveup-tech/whatsdesk/releases/tag/v0.1.0
